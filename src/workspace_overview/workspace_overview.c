@@ -254,8 +254,6 @@ void wsov_finalize_close(uint32_t focus_tag) {
 	wsov_cancel_drag();
 	wsov.closing = true;
 	m->is_ws_overview = false;
-	if (m->workspace_overview == state)
-		m->workspace_overview = NULL;
 
 	wsov_detach_frame_listener();
 	wlr_seat_pointer_clear_focus(server.seat);
@@ -298,6 +296,8 @@ void wsov_finalize_close(uint32_t focus_tag) {
 			wlr_scene_node_set_enabled(&fadeout->scene->node, true);
 		}
 	}
+	if (m->workspace_overview == state)
+		m->workspace_overview = NULL;
 	if (wsov_current == state)
 		wsov_current = NULL;
 	state->destroy_idle =
@@ -441,6 +441,65 @@ bool wsov_open(Monitor *m, WorkspaceOverviewLayout layout) {
 	wlr_output_schedule_frame(m->wlr_output);
 	wsov_leave_state(previous);
 	return true;
+}
+
+bool workspace_overview_gesture_begin(Monitor *m, bool closing) {
+	if (!m || !m->workspace_overview || !workspace_overview_is_active_on(m))
+		return false;
+
+	struct wsov_state *previous = wsov_enter_state(m);
+	if (wsov.closing != closing) {
+		wsov_leave_state(previous);
+		return false;
+	}
+
+	/* Take ownership of the transition from the timed animation. The swipe
+	 * update path below supplies progress until the gesture is released. */
+	wsov.animating = false;
+	wsov.animation_from = wsov.progress;
+	wsov.animation_to = closing ? 0.0 : 1.0;
+	wsov_cancel_scheduled_render();
+	wsov_detach_frame_listener();
+	wsov_apply_camera(wsov.progress);
+	wsov_leave_state(previous);
+	return true;
+}
+
+void workspace_overview_gesture_set_progress(Monitor *m, double progress) {
+	if (!m || !m->workspace_overview || !workspace_overview_is_active_on(m))
+		return;
+
+	struct wsov_state *previous = wsov_enter_state(m);
+	wsov.animating = false;
+	wsov.progress = fmax(0.0, fmin(1.0, progress));
+	wsov.animation_from = wsov.progress;
+	wsov_cancel_scheduled_render();
+	wsov_apply_camera(wsov.progress);
+	wlr_output_schedule_frame(m->wlr_output);
+	wsov_leave_state(previous);
+}
+
+void workspace_overview_gesture_finish(Monitor *m, bool closing) {
+	if (!m || !m->workspace_overview || !workspace_overview_is_active_on(m))
+		return;
+
+	struct wsov_state *previous = wsov_enter_state(m);
+	if (wsov.closing == closing)
+		wsov_start_animation(closing, closing ? 0.0 : 1.0);
+	wsov_leave_state(previous);
+}
+
+void workspace_overview_gesture_cancel(Monitor *m, bool closing) {
+	if (!m || !m->workspace_overview || !workspace_overview_is_active_on(m))
+		return;
+
+	struct wsov_state *previous = wsov_enter_state(m);
+	if (closing) {
+		wsov_resume_open_animation();
+	} else {
+		wsov_close(wsov.target_tag, NULL);
+	}
+	wsov_leave_state(previous);
 }
 
 void wsov_rebuild(void) {

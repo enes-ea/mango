@@ -88,7 +88,6 @@ void wsov_begin_drag_floating(Client *c) {
 
 	wsov.drag_was_floating = c->isfloating;
 	wsov.drag_was_drag_to_tile = c->drag_to_tile;
-	wsov.drag_saved_float_geom = c->float_geom;
 	if (c->isfloating)
 		return;
 
@@ -101,7 +100,14 @@ void wsov_begin_drag_floating(Client *c) {
 
 	c->drag_to_tile = true;
 	exit_scroller_stack(c);
-	client_set_floating(c, 1, false);
+	/*
+	 * Do not use client_set_floating() here. It resizes the client to
+	 * float_geom, which feeds an unrelated configure to the client while the
+	 * overview is dragging a scaled preview.
+	 */
+	c->isfloating = 1;
+	/* Preserve the arrange side effect of client_set_floating(). */
+	arrange(c->mon, false, false);
 	c->old_stack_inner_per = 0.0f;
 	c->old_master_inner_per = 0.0f;
 	set_size_per(c->mon, c, false);
@@ -111,12 +117,8 @@ void wsov_begin_drag_floating(Client *c) {
 void wsov_restore_drag_floating(void) {
 	Client *c = wsov.drag_client;
 	if (wsov.drag_floating_changed && c) {
-		c->float_geom = wsov.drag_saved_float_geom;
 		c->drag_to_tile = wsov.drag_was_drag_to_tile;
-		if (c->mon && c->isfloating)
-			client_set_floating(c, 0, false);
-		else
-			c->isfloating = 0;
+		c->isfloating = 0;
 	}
 	if (c && c->mon) {
 		if (wsov.drag_was_maximizescreen)
@@ -129,7 +131,6 @@ void wsov_restore_drag_floating(void) {
 	wsov.drag_was_drag_to_tile = false;
 	wsov.drag_was_fullscreen = false;
 	wsov.drag_was_maximizescreen = false;
-	wsov.drag_saved_float_geom = (struct wlr_box){0};
 }
 
 bool wsov_begin_drag_live(struct wsov_item *item, double cursor_x,
@@ -172,8 +173,12 @@ bool wsov_begin_drag_live(struct wsov_item *item, double cursor_x,
 		x = cursor_x_local - wsov.drag_grab_x;
 		y = cursor_y_local - wsov.drag_grab_y;
 	} else {
-		struct wlr_box source_box = wsov_cell_layout_box(source);
-		height = MANGO_MAX(1, source_box.height / 2);
+		struct wlr_box source_cell_box = wsov_cell_layout_box(source);
+		struct wlr_box source_display_box =
+			wsov_item_display_box(source, source_item);
+		int preview_max_height = MANGO_MAX(1, source_cell_box.height / 2);
+		height = MANGO_MIN(MANGO_MAX(1, source_display_box.height),
+						   preview_max_height);
 		int source_width = source_item->workspace_geom.width > 0
 							   ? source_item->workspace_geom.width
 							   : source_item->box.width;
@@ -211,10 +216,13 @@ bool wsov_begin_drag_live(struct wsov_item *item, double cursor_x,
 void wsov_cancel_drag(void) {
 	bool had_drag =
 		wsov.pressed || wsov.moved || wsov.has_drag_client || wsov.drag_tree;
+	bool restore_layout = wsov.drag_floating_changed;
 	uint32_t return_tag = wsov.drag_return_tag;
 	wsov_hide_drop_indicator();
 	wsov_restore_drag_floating();
 	wsov_destroy_drag_live();
+	if (restore_layout && wsov.mon)
+		arrange(wsov.mon, false, false);
 	wsov.pressed = false;
 	wsov.moved = false;
 	wsov.has_drag_client = false;
@@ -400,15 +408,43 @@ void wsov_place_floating(Client *c, struct wsov_cell *cell) {
 		   (ResizeOpts){.interact = 0, .skip_animation = true});
 }
 
-static void wsov_set_drop_animation_geometry(Client *c, bool use_origin) {
-	if (!c || !wsov.mon)
-		return;
+static struct wlr_box wsov_drop_animation_origin(const struct wsov_cell *cell) {
 	struct wlr_box origin = {
 		.x = wsov.mon->m.x + wsov.drag_preview_x,
 		.y = wsov.mon->m.y + wsov.drag_preview_y,
 		.width = MANGO_MAX(1, wsov.drag_width),
 		.height = MANGO_MAX(1, wsov.drag_height),
 	};
+	if (!cell || !wsov.mon)
+		return origin;
+
+	struct wsov_camera_view view;
+	if (!wsov_get_camera_view(wsov.progress, &view) || view.scale_x <= 0.0 ||
+		view.scale_y <= 0.0)
+		return origin;
+
+	int border = wsov_border_width();
+	struct wlr_box cell_box = wsov_cell_layout_box(cell);
+	double content_w = MANGO_MAX(1, cell_box.width - 2 * border);
+	double content_h = MANGO_MAX(1, cell_box.height - 2 * border);
+	double scale_x = (double)wsov.mon->m.width / content_w;
+	double scale_y = (double)wsov.mon->m.height / content_h;
+	double preview_strip_x = view.x + wsov.drag_preview_x / view.scale_x;
+	double preview_strip_y = view.y + wsov.drag_preview_y / view.scale_y;
+	double content_x = preview_strip_x - cell_box.x - border;
+	double content_y = preview_strip_y - cell_box.y - border;
+	origin.x = wsov.mon->m.x + (int)lround(content_x * scale_x);
+	origin.y = wsov.mon->m.y + (int)lround(content_y * scale_y);
+	origin.width = MANGO_MAX(1, (int)lround(wsov.drag_width * scale_x));
+	origin.height = MANGO_MAX(1, (int)lround(wsov.drag_height * scale_y));
+	return origin;
+}
+
+static void wsov_set_drop_animation_geometry(Client *c, struct wsov_cell *cell,
+											 bool use_origin) {
+	if (!c || !wsov.mon)
+		return;
+	struct wlr_box origin = wsov_drop_animation_origin(cell);
 	struct wlr_box target = use_origin ? origin : c->geom;
 	c->animation.running = false;
 	c->animation.should_animate = false;
@@ -443,8 +479,6 @@ void wsov_finish_drop(double x, double y) {
 	uint32_t mods = keyboard_hard_modifiers();
 	Client *over_client = over ? over->client : NULL;
 
-	wsov_restore_drag_floating();
-
 	if (!c->isglobal && target_tag != wsov.source_tag) {
 		if (mods & WLR_MODIFIER_CTRL)
 			c->tags = target_bit;
@@ -458,9 +492,14 @@ void wsov_finish_drop(double x, double y) {
 		if (old_tags != c->tags)
 			client_reparent_group(c);
 	}
-	clear_fullscreen_for_incoming_tiled_client(c);
 
+	/*
+	 * Arrange the target view while the dragged client is still floating, then
+	 * restore it immediately before the explicit drop placement.
+	 */
 	client_view_on_monitor(&(Arg){.ui = target_bit}, false, wsov.mon, false);
+	wsov_restore_drag_floating();
+	clear_fullscreen_for_incoming_tiled_client(c);
 	if (over_client &&
 		(over_client->isfullscreen || over_client->ismaximizescreen)) {
 		if (over_client->isfullscreen)
@@ -477,7 +516,8 @@ void wsov_finish_drop(double x, double y) {
 			wsov_place_floating(c, current_target);
 	}
 
-	wsov_set_drop_animation_geometry(c, !was_floating);
+	wsov_set_drop_animation_geometry(c, wsov_cell_for_tag(target_tag),
+									 !was_floating);
 	client_focus(c, 1);
 	arrange(wsov.mon, false, false);
 	wsov_destroy_drag_live();
