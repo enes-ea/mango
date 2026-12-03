@@ -707,6 +707,7 @@ void handle_new_output(struct wl_listener *listener, void *data) {
 	m->special_gappoh = config.special_gappoh;
 	m->special_gappov = config.special_gappov;
 	m->isoverview = 0;
+	m->overview_input_blocked = false;
 	m->workspace_overview_scope = ALL_WORKSPACE;
 	m->sel = NULL;
 	m->is_in_hotarea = 0;
@@ -1452,7 +1453,8 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
 		monitor_stop_skip_frame_timer(m);
 	}
 
-	if (workspace_overview_is_active_on(m))
+	/* WSOV nodes are shared scene nodes; every output must refresh before commit. */
+	if (workspace_overview_is_active())
 		workspace_overview_prepare_output_frame(m);
 
 	mango_scene_output_commit(m->scene_output, &m->pending);
