@@ -971,7 +971,17 @@ static bool wsov_transfer_drag_to_monitor(struct wsov_state *source,
 	struct wsov_cell *source_cell = wsov_cell_for_tag(source->source_tag);
 	if (!target_bit)
 		return false;
-	if (!source_cell ||
+	if (!source_cell)
+		return false;
+
+	bool live_trees_ready =
+		drop_cell->live_lower_tree && drop_cell->live_upper_tree;
+	if (!live_trees_ready) {
+		wsov_current = target;
+		live_trees_ready = wsov_create_cell_live_trees(drop_cell);
+		wsov_current = source;
+	}
+	if (!live_trees_ready ||
 		!wsov_move_drag_live_to_cell(source_cell, drop_cell, c))
 		return false;
 
@@ -990,6 +1000,9 @@ static bool wsov_transfer_drag_to_monitor(struct wsov_state *source,
 	int drag_width = source->drag_width;
 	int drag_height = source->drag_height;
 	struct wlr_scene_tree *drag_tree = source->drag_tree;
+	struct wlr_scene_buffer *drag_group_bar = source->drag_group_bar;
+	struct wlr_buffer *drag_group_bar_buffer = source->drag_group_bar_buffer;
+	int drag_group_bar_height = source->drag_group_bar_height;
 
 	wsov_hide_drop_indicator();
 	if (oldmon) {
@@ -1053,6 +1066,9 @@ static bool wsov_transfer_drag_to_monitor(struct wsov_state *source,
 	source->source_tag = 0;
 	source->drag_return_tag = 0;
 	source->drag_tree = NULL;
+	source->drag_group_bar = NULL;
+	source->drag_group_bar_buffer = NULL;
+	source->drag_group_bar_height = 0;
 	source->drag_floating_changed = false;
 	source->drag_was_floating = false;
 	source->drag_was_drag_to_tile = false;
@@ -1081,6 +1097,9 @@ static bool wsov_transfer_drag_to_monitor(struct wsov_state *source,
 	target->drag_width = drag_width;
 	target->drag_height = drag_height;
 	target->drag_tree = drag_tree;
+	target->drag_group_bar = drag_group_bar;
+	target->drag_group_bar_buffer = drag_group_bar_buffer;
+	target->drag_group_bar_height = drag_group_bar_height;
 	target->drag_floating_changed = drag_floating_changed;
 	target->drag_was_floating = was_floating;
 	target->drag_was_drag_to_tile = was_drag_to_tile;
